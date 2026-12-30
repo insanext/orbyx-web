@@ -11,6 +11,7 @@
 
 export const PWA_BOOT_SCRIPT = `(function(){try{
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__orbyxInstallPrompt=e;window.dispatchEvent(new Event('orbyx-install-available'));});
+window.addEventListener('appinstalled',function(){window.__orbyxInstallPrompt=null;try{localStorage.setItem('orbyx_app_installed','1');}catch(e){}});
 var s=window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true;
 if(s&&!sessionStorage.getItem('orbyx_welcome_shown')){sessionStorage.setItem('orbyx_welcome_shown','1');document.documentElement.classList.add('orbyx-welcome');}
 }catch(e){}})();`;

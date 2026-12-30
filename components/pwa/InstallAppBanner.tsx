@@ -1,27 +1,24 @@
 "use client";
 
-import { Download, EllipsisVertical, Share, SquarePlus, X } from "lucide-react";
+import { Download, EllipsisVertical, Share, SquarePlus } from "lucide-react";
 import { useEffect, useState } from "react";
 
-// Banner "Instala la app" del dashboard. Solo en mobile web, nunca dentro
-// de la app instalada (display-mode standalone). Tres modos:
+// Aviso "Instala Orbyx en tu celular" del dashboard: panel fijo abajo, solo en
+// mobile web, nunca dentro de la app instalada (standalone). Tres modos:
 //  - "prompt": el navegador ofreció instalarla (beforeinstallprompt,
 //    Chrome/Edge Android) -> botón "Instalar" que abre el prompt nativo.
-//  - "manual": Android sin el evento (Chrome decide por heurística propia
-//    si lo dispara, p.ej. recién desinstalada) -> instrucciones del menú ⋮.
-//    Si el evento llega después, pasa a "prompt".
+//  - "manual": Android sin el evento -> pasos del menú ⋮. Si el evento llega
+//    después, pasa a "prompt".
 //  - "ios": iPhone no tiene beforeinstallprompt -> Compartir -> Agregar a inicio.
 //
 // Visibilidad:
-//  - La ✕ lo oculta hasta el próximo inicio de sesión desde la web: la
-//    marca vive en localStorage y app/login/page.tsx la borra al loguearse
-//    (clearInstallBannerDismissal).
-//  - Si ya está instalada, no se muestra: navigator.getInstalledRelatedApps()
-//    (Chrome Android, con related_applications "webapp" en app/manifest.ts)
-//    y, justo después de instalar, una marca de sesión (appinstalled). Nada
-//    se guarda de forma permanente por instalar: si la desinstalan, vuelve.
-// El evento lo captura PWA_BOOT_SCRIPT en el <head> (components/pwa/
-// WelcomeSplash.tsx), porque Chrome lo dispara antes de que esto monte.
+//  - "Ahora no" lo oculta 7 días (localStorage).
+//  - Tras appinstalled no vuelve a mostrarse en ese navegador.
+//  - Tampoco si navigator.getInstalledRelatedApps() dice que ya está
+//    instalada (Chrome Android, related_applications en app/manifest.ts).
+// beforeinstallprompt y appinstalled se capturan en PWA_BOOT_SCRIPT, en el
+// <head> (components/pwa/WelcomeSplash.tsx): pueden dispararse en /login,
+// antes de que esto monte.
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -34,19 +31,11 @@ declare global {
   }
 }
 
+// Guarda el momento (ms) en que tocaron "Ahora no".
 const DISMISS_KEY = "orbyx_install_banner_dismissed";
-const INSTALLED_SESSION_KEY = "orbyx_app_installed_this_session";
-// Marca permanente de la versión anterior (se guardaba al instalar y nunca
-// se borraba, así que tras desinstalar el banner no volvía): se limpia.
-const LEGACY_HIDE_KEY = "orbyx_install_banner_hidden";
-
-export function clearInstallBannerDismissal() {
-  try {
-    localStorage.removeItem(DISMISS_KEY);
-  } catch {
-    /* sin storage: nada que limpiar */
-  }
-}
+const DISMISS_MS = 7 * 24 * 60 * 60 * 1000;
+// También la escribe PWA_BOOT_SCRIPT (WelcomeSplash.tsx).
+const INSTALLED_KEY = "orbyx_app_installed";
 
 type BannerMode = "prompt" | "manual" | "ios" | null;
 
@@ -56,9 +45,9 @@ export default function InstallAppBanner() {
 
   useEffect(() => {
     try {
-      localStorage.removeItem(LEGACY_HIDE_KEY);
-      if (localStorage.getItem(DISMISS_KEY)) return;
-      if (sessionStorage.getItem(INSTALLED_SESSION_KEY)) return;
+      if (localStorage.getItem(INSTALLED_KEY)) return;
+      const dismissedAt = Number(localStorage.getItem(DISMISS_KEY));
+      if (dismissedAt && Date.now() - dismissedAt < DISMISS_MS) return;
     } catch {
       /* sin storage: seguimos */
     }
@@ -86,11 +75,6 @@ export default function InstallAppBanner() {
       setMode("prompt");
     };
     const onInstalled = () => {
-      try {
-        sessionStorage.setItem(INSTALLED_SESSION_KEY, "1");
-      } catch {
-        /* sin storage: igual se oculta ahora */
-      }
       window.__orbyxInstallPrompt = null;
       setPromptEvent(null);
       setMode(null);
@@ -149,7 +133,7 @@ export default function InstallAppBanner() {
 
   function handleDismiss() {
     try {
-      localStorage.setItem(DISMISS_KEY, "1");
+      localStorage.setItem(DISMISS_KEY, String(Date.now()));
     } catch {
       /* sin storage: solo se oculta ahora */
     }
@@ -159,59 +143,65 @@ export default function InstallAppBanner() {
   const iconClass = "inline h-3.5 w-3.5 -translate-y-px align-middle";
 
   return (
-    <div className="px-3 pt-3 md:hidden">
+    <>
+      {/* Hueco al final de la página para que el panel no tape contenido. */}
+      <div aria-hidden="true" className="h-40 md:hidden" />
+      {/* Sobre la barra inferior (z-40) y dejando libre a la derecha la
+          columna del botón "+" de la Agenda. */}
       <div
-        className={`flex gap-3 rounded border px-3 py-2.5 ${mode === "prompt" ? "items-center" : "items-start"}`}
-        style={{ borderColor: "var(--border-color)", background: "var(--bg-card)" }}
+        role="region"
+        aria-label="Instalar Orbyx"
+        className="fixed left-3 right-[84px] z-30 max-w-sm rounded-2xl border p-3 shadow-lg md:hidden"
+        style={{
+          bottom: "calc(env(safe-area-inset-bottom) + 68px)",
+          borderColor: "var(--border-color)",
+          background: "var(--bg-card)",
+        }}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/icons/icon-192.png" alt="" className="mt-0.5 h-9 w-9 shrink-0 rounded" />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold leading-5" style={{ color: "var(--text-main)" }}>
-            Instala la app de Orbyx
-          </p>
-          {mode === "prompt" ? (
-            <p className="text-xs leading-4" style={{ color: "var(--text-muted)" }}>
-              Abre tu agenda desde la pantalla de inicio.
-            </p>
-          ) : mode === "ios" ? (
-            <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--text-muted)" }}>
-              Toca{" "}
-              <Share aria-label="Compartir" className={iconClass} style={{ color: "var(--accent-solid, #2563eb)" }} />{" "}
-              <strong style={{ color: "var(--text-main)" }}>Compartir</strong> y luego{" "}
-              <SquarePlus aria-hidden="true" className={iconClass} />{" "}
-              <strong style={{ color: "var(--text-main)" }}>Agregar a inicio</strong>.
-            </p>
-          ) : (
-            <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--text-muted)" }}>
-              Para instalar: toca el menú{" "}
-              <EllipsisVertical aria-label="menú" className={iconClass} style={{ color: "var(--text-main)" }} />{" "}
-              de Chrome → <strong style={{ color: "var(--text-main)" }}>Instalar aplicación</strong>{" "}
-              (o &ldquo;Agregar a la pantalla principal&rdquo;).
-            </p>
-          )}
-        </div>
+        <p className="text-sm font-semibold leading-5" style={{ color: "var(--text-main)" }}>
+          Instala Orbyx en tu celular
+        </p>
         {mode === "prompt" ? (
+          <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--text-muted)" }}>
+            Abre tu agenda desde la pantalla de inicio.
+          </p>
+        ) : mode === "ios" ? (
+          <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--text-muted)" }}>
+            Toca{" "}
+            <Share aria-hidden="true" className={iconClass} style={{ color: "var(--accent-solid, #2563eb)" }} />{" "}
+            <strong style={{ color: "var(--text-main)" }}>Compartir</strong> &gt;{" "}
+            <SquarePlus aria-hidden="true" className={iconClass} />{" "}
+            <strong style={{ color: "var(--text-main)" }}>Agregar a inicio</strong>.
+          </p>
+        ) : (
+          <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--text-muted)" }}>
+            Toca el menú{" "}
+            <EllipsisVertical aria-label="⋮" className={iconClass} style={{ color: "var(--text-main)" }} /> &gt;{" "}
+            <strong style={{ color: "var(--text-main)" }}>Instalar app</strong>.
+          </p>
+        )}
+        <div className="mt-2 flex justify-end gap-2">
           <button
             type="button"
-            onClick={handleInstall}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded px-3 text-xs font-semibold text-white"
-            style={{ background: "var(--accent-solid, #2563eb)" }}
+            onClick={handleDismiss}
+            className="inline-flex h-9 items-center rounded-xl px-3 text-xs font-semibold"
+            style={{ color: "var(--text-muted)" }}
           >
-            <Download className="h-3.5 w-3.5" />
-            Instalar
+            Ahora no
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={handleDismiss}
-          aria-label="Ocultar hasta el próximo inicio de sesión"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded"
-          style={{ color: "var(--text-muted)" }}
-        >
-          <X className="h-4 w-4" />
-        </button>
+          {mode === "prompt" ? (
+            <button
+              type="button"
+              onClick={handleInstall}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-white"
+              style={{ background: "var(--accent-solid, #2563eb)" }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Instalar
+            </button>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

@@ -2454,8 +2454,6 @@ export default function DashboardLayout({
             </div>
           ) : null}
 
-          <InstallAppBanner />
-
           <main className="flex-1">
             <div className="mx-auto w-full max-w-[1600px] px-3 pb-24 pt-4 sm:px-5 sm:pb-6 sm:pt-6 lg:px-8 xl:px-10 2xl:px-12">
               {isAccountBlocked ? (
@@ -2581,6 +2579,8 @@ export default function DashboardLayout({
               )}
             </div>
           </main>
+
+          {isAccountBlocked ? null : <InstallAppBanner />}
         </div>
       </div>
 
