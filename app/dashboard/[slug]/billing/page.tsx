@@ -528,6 +528,11 @@ function BillingPageInner() {
   const [payNowing, setPayNowing] = useState(false);
   const [payNowError, setPayNowError] = useState("");
   const autoActivateTriedRef = useRef(false);
+  // Candado síncrono anti doble clic (fix 2026-12-03): `subscribing` es estado
+  // de React y tarda un render en reflejarse, así que dos clics seguidos
+  // alcanzaban a disparar dos llamadas. El ref se marca al instante.
+  const subscribeLockRef = useRef(false);
+  const autoRetryTriedRef = useRef(false);
 
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [canceling, setCanceling] = useState(false);
@@ -605,6 +610,8 @@ function BillingPageInner() {
   }
 
   async function activateSubscription() {
+    if (subscribeLockRef.current) return;
+    subscribeLockRef.current = true;
     try {
       setSubscribing(true);
       setSubscribeError("");
@@ -639,15 +646,60 @@ function BillingPageInner() {
         error instanceof Error ? error.message : "No se pudo activar la suscripción"
       );
     } finally {
+      subscribeLockRef.current = false;
       setSubscribing(false);
     }
+  }
+
+  // "Reintentar cobro" (fix 2026-12-03, caso blu-beauty): cuando el cobro de la
+  // suscripción falló, se reintenta el cobro de ESA suscripción con la tarjeta
+  // inscrita. Nunca crea una suscripción nueva en Flow. Si la tarjeta cambió
+  // antes, el cobro pendiente se reintenta con la nueva.
+  async function retryPayment() {
+    if (subscribeLockRef.current) return;
+    subscribeLockRef.current = true;
+    let reactivate = false;
+    try {
+      setSubscribing(true);
+      setSubscribeError("");
+
+      const res = await apiFetch(`${BACKEND_URL}/billing/flow/retry-payment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant_id: tenantId }),
+      });
+      const data = await res.json();
+
+      if (res.ok) {
+        window.location.replace(`/dashboard/${slug}/billing?payment=ok`);
+        return;
+      }
+
+      if (data?.code === "needs_new_subscription") {
+        // La suscripción anterior estaba cancelada en Flow: se activa de nuevo
+        // (el backend verifica que no haya otra viva ni período ya pagado).
+        reactivate = true;
+      } else {
+        setSubscribeError(data?.error || "No pudimos procesar el cobro con esa tarjeta.");
+      }
+      await loadSubscriptionStatus(tenantId);
+    } catch (error: unknown) {
+      setSubscribeError(
+        error instanceof Error ? error.message : "No pudimos procesar el cobro con esa tarjeta."
+      );
+    } finally {
+      subscribeLockRef.current = false;
+      setSubscribing(false);
+    }
+    if (reactivate) await handleReactivate();
   }
 
   // Suscribirse por primera vez (o reintentar tras 'pending'/'error'):
   // create-customer es upsert sobre la fila existente del tenant, así
   // que reintentar nunca duplica ni deja un estado peor.
   async function handleSubscribe() {
-    if (subscribing) return;
+    if (subscribeLockRef.current) return;
+    subscribeLockRef.current = true;
     try {
       setSubscribing(true);
       setSubscribeError("");
@@ -690,6 +742,7 @@ function BillingPageInner() {
       setSubscribeError(
         error instanceof Error ? error.message : "No se pudo iniciar la suscripción"
       );
+      subscribeLockRef.current = false;
       setSubscribing(false);
     }
   }
@@ -708,7 +761,14 @@ function BillingPageInner() {
   // "suscrito" sin ninguna tarjeta detrás (ej. tras Cancelar +
   // Eliminar tarjeta).
   async function handleReactivate() {
-    if (subscribing) return;
+    if (subscribeLockRef.current) return;
+    subscribeLockRef.current = true;
+    // handleSubscribe (camino largo) toma su propio candado: se suelta el de
+    // acá justo antes de delegar.
+    const delegateToSubscribe = async () => {
+      subscribeLockRef.current = false;
+      await handleSubscribe();
+    };
     try {
       setSubscribing(true);
       setSubscribeError("");
@@ -720,7 +780,7 @@ function BillingPageInner() {
       const hasCard = Boolean(statusRes.ok && statusData?.card);
 
       if (!hasCard) {
-        await handleSubscribe();
+        await delegateToSubscribe();
         return;
       }
 
@@ -744,13 +804,14 @@ function BillingPageInner() {
       if (res.status === 402 || res.status === 409) {
         setSubscribeError(data?.error || "No se pudo reactivar la suscripción");
         await loadSubscriptionStatus(tenantId);
+        subscribeLockRef.current = false;
         setSubscribing(false);
         return;
       }
 
-      await handleSubscribe();
+      await delegateToSubscribe();
     } catch {
-      await handleSubscribe();
+      await delegateToSubscribe();
     }
   }
 
@@ -821,7 +882,34 @@ function BillingPageInner() {
     if (subscriptionStatus.status !== "card_registered") return;
 
     autoActivateTriedRef.current = true;
+    // Quita card_status de la URL: recargar la página no debe volver a activar.
+    try {
+      window.history.replaceState(null, "", `/dashboard/${slug}/billing`);
+    } catch {
+      /* no crítico */
+    }
     activateSubscription();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cardStatusParam, subscriptionStatus]);
+
+  // Al volver de cambiar la tarjeta con un cobro fallido pendiente (status
+  // 'error' con suscripción ya existente en Flow), reintenta ESE cobro con la
+  // tarjeta nueva. Se quita card_status de la URL antes de llamar: un F5 o
+  // volver atrás no debe volver a disparar un cobro. El backend además bloquea
+  // llamadas simultáneas.
+  useEffect(() => {
+    if (autoRetryTriedRef.current) return;
+    if (cardStatusParam !== "ok") return;
+    if (!subscriptionStatus?.has_subscription) return;
+    if (subscriptionStatus.status !== "error" || !subscriptionStatus.flow_subscription_id) return;
+
+    autoRetryTriedRef.current = true;
+    try {
+      window.history.replaceState(null, "", `/dashboard/${slug}/billing`);
+    } catch {
+      /* no crítico */
+    }
+    retryPayment();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardStatusParam, subscriptionStatus]);
 
@@ -1452,12 +1540,20 @@ function BillingPageInner() {
 
               if (!needsSubscribeAction) return null;
 
+              // Cobro fallido de una suscripción que ya existe en Flow: se
+              // reintenta ese cobro, no se crea otra suscripción.
+              const canRetryPayment = Boolean(
+                subscriptionStatus?.has_subscription && subscriptionStatus.flow_subscription_id
+              );
+
               const label = subscribing
                 ? "Procesando..."
                 : subStatus === "card_registered"
                 ? "Activar suscripción"
                 : subStatus === "canceled"
                 ? "Reactivar suscripción"
+                : subStatus === "error" && canRetryPayment
+                ? "Reintentar cobro"
                 : subStatus === "pending" || subStatus === "error"
                 ? "Reintentar"
                 : "Suscribirme";
@@ -1467,6 +1563,8 @@ function BillingPageInner() {
                   ? activateSubscription
                   : subStatus === "canceled"
                   ? handleReactivate
+                  : subStatus === "error" && canRetryPayment
+                  ? retryPayment
                   : handleSubscribe;
 
               return (
