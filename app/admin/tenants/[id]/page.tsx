@@ -4,6 +4,7 @@ import { useParams, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { getPlanLabel } from '@/lib/plans'
 import { DateInputDMY } from '@/components/ui/date-input-dmy'
+import TenantFlowStatus from '@/components/admin/TenantFlowStatus'
 import { BACKEND_URL } from "@/lib/backend-url";
 import Select from "@/components/ui/Select";
 
@@ -35,6 +36,7 @@ type TenantDetail = {
     scheduled_change_at: string | null
     pending_change_type: string | null
     paused_at: string | null
+    access_extended_until?: string | null
   }
   addons: Array<{
     addon_key: string
@@ -688,7 +690,7 @@ export default function AdminTenantDetailPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Plan actual" value={getPlanLabel(plan.plan_slug)} />
             <Field label="Monto" value={formatCLP(plan.amount)} />
-            <Field label="Estado suscripción (Flow)" value={plan.subscription_status} />
+            <Field label="Estado en Orbyx" value={plan.subscription_status} />
             <Field label="Periodicidad" value={plan.periodicidad} />
             {!canEditTrialEnd ? (
               <Field label="Fin de prueba" value={formatTrialDate(plan.trial_ends_at)} />
@@ -739,6 +741,13 @@ export default function AdminTenantDetailPage() {
               </p>
             </div>
           ) : null}
+
+          <TenantFlowStatus
+            tenantId={id}
+            authFetch={authFetch}
+            extendedUntil={plan.access_extended_until}
+            onChanged={loadTenant}
+          />
         </Section>
 
         <Section title="Sucursales">

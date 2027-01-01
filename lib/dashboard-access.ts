@@ -43,6 +43,54 @@ async function createRequestScopedClient() {
   );
 }
 
+const santiagoDay = (date: Date) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Santiago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+
+// 00:00 (Chile) del día 4 contando el día de cobro como día 0.
+function graceUntilFor(dueAt: Date): Date {
+  const d = new Date(`${santiagoDay(dueAt)}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 4);
+  const day = d.toISOString().slice(0, 10);
+  const base = Date.parse(`${day}T00:00:00Z`);
+  for (let offset = 2; offset <= 6; offset++) {
+    const candidate = new Date(base + offset * 60 * 60 * 1000);
+    if (santiagoDay(candidate) === day) return candidate;
+  }
+  return new Date(base + 4 * 60 * 60 * 1000);
+}
+
+// Misma fórmula que computeBillingAccessState en billingRules.js (backend):
+// mantener ambas iguales.
+export function isAccessBlocked(input: {
+  subscriptionStatus: string;
+  trialEndsAt: Date | null;
+  billingCycleEnd: Date | null;
+  isPaused: boolean;
+  hasPaidBefore: boolean;
+  extendedUntil: Date | null;
+  now: Date;
+}): boolean {
+  const { subscriptionStatus, trialEndsAt, billingCycleEnd, isPaused, hasPaidBefore, extendedUntil, now } = input;
+  if (isPaused) return true;
+  if (subscriptionStatus === "active" || subscriptionStatus === "trialing") return false;
+  if (trialEndsAt && now < trialEndsAt) return false;
+
+  const paidDates = [billingCycleEnd, trialEndsAt].filter((d): d is Date => Boolean(d));
+  const dueAt = hasPaidBefore
+    ? paidDates.length
+      ? new Date(Math.max(...paidDates.map((d) => d.getTime())))
+      : null
+    : trialEndsAt || billingCycleEnd;
+  if (!dueAt) return false;
+  if (extendedUntil && now < extendedUntil) return false;
+  return now >= graceUntilFor(dueAt);
+}
+
 async function runChecks(slug: string, pathname: string): Promise<DashboardAccessResult> {
   const supabase = await createRequestScopedClient();
 
@@ -95,49 +143,23 @@ async function runChecks(slug: string, pathname: string): Promise<DashboardAcces
     .maybeSingle();
   if (subErr) return { kind: "error" };
 
-  const hasActiveSubscription = latestSub?.status === "active";
-  // 'trialing': tarjeta registrada mid-trial, primer cobro ya programado en
-  // Flow para cuando termine el trial — no bloquea mientras el trial siga.
-  const isTrialingInFlow = latestSub?.status === "trialing";
-  const now = new Date();
-  const trialEndsAt = tenant.trial_ends_at ? new Date(tenant.trial_ends_at) : null;
-  const billingCycleEnd = tenant.billing_cycle_end ? new Date(tenant.billing_cycle_end) : null;
+  // Acceso extendido a mano por el admin. Consulta aparte: antes de la
+  // migración la columna no existe y se ignora.
+  const { data: extension } = await supabase
+    .from("tenants")
+    .select("access_extended_until")
+    .eq("id", tenant.id)
+    .maybeSingle();
 
-  const isPaused = Boolean(tenant.paused_at);
-  // Misma fórmula que computeBillingAccessState en server.js (auditoría
-  // 2026-09-30, sesión 3) — mantener ambas iguales:
-  //   - 'trialing' no cuenta como trial activo (ya inscribió tarjeta).
-  //   - El fin de trial solo bloquea a quien nunca pagó (is_trial !== false);
-  //     quien ya pagó y cancela conserva acceso hasta billing_cycle_end.
-  //   - Cobro rechazado ('error'): 3 días de gracia sobre el corte.
-  const PAYMENT_FAILED_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
-  const paymentFailed = latestSub?.status === "error";
-  const hasPaidBefore = tenant.is_trial === false;
-  const trialActive = Boolean(
-    !isPaused && trialEndsAt && now < trialEndsAt && !hasActiveSubscription && !isTrialingInFlow
-  );
-  const awaitingPayment = !hasActiveSubscription && !trialActive && !isTrialingInFlow;
-  const graceMs = paymentFailed ? PAYMENT_FAILED_GRACE_MS : 0;
-  // trial_ends_at y billing_cycle_end son columnas independientes (el admin
-  // puede ajustar trial_ends_at sin tocar billing_cycle_end).
-  const trialExpired = Boolean(
-    !isPaused &&
-      awaitingPayment &&
-      !hasPaidBefore &&
-      trialEndsAt &&
-      now.getTime() >= trialEndsAt.getTime() + graceMs
-  );
-  // Quien nunca pagó y tiene trial se rige solo por el fin del trial.
-  const governedByTrial = Boolean(trialEndsAt && !hasPaidBefore);
-  const blocked =
-    isPaused ||
-    trialExpired ||
-    Boolean(
-      awaitingPayment &&
-        !governedByTrial &&
-        billingCycleEnd &&
-        now.getTime() >= billingCycleEnd.getTime() + graceMs
-    );
+  const blocked = isAccessBlocked({
+    subscriptionStatus: latestSub?.status ?? "none",
+    trialEndsAt: tenant.trial_ends_at ? new Date(tenant.trial_ends_at) : null,
+    billingCycleEnd: tenant.billing_cycle_end ? new Date(tenant.billing_cycle_end) : null,
+    isPaused: Boolean(tenant.paused_at),
+    hasPaidBefore: tenant.is_trial === false,
+    extendedUntil: extension?.access_extended_until ? new Date(extension.access_extended_until) : null,
+    now: new Date(),
+  });
 
   if (blocked) return { kind: "redirect", to: `/dashboard/${slug}/billing` };
   return { kind: "ok" };

@@ -28,6 +28,12 @@ export type AccountStatus = {
   payment_failed?: boolean;
   // Aviso preventivo: suscripción viva, sin tarjeta y renovación en <= 3 días.
   missing_card_warning?: { days_until_renewal: number; renewal_at: string } | null;
+  // Aviso de cobro: gracia (bloqueo próximo) o próximo cobro.
+  billing_notice?:
+    | { type: "grace"; message: string; button_label: string; grace_until: string }
+    | { type: "upcoming_charge"; message: string }
+    | null;
+  grace_until?: string | null;
   blocked: boolean;
   blocked_reason: "trial_expired" | "payment_overdue" | "paused" | null;
   wa_confirmacion: UsageCounter;

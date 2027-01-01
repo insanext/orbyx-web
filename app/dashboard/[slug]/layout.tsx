@@ -458,6 +458,8 @@ export default function DashboardLayout({
   // (queda null tras vencer), así que ese caso se calcula acá con la fecha
   // cruda para poder seguir mostrando el aviso indefinidamente después del
   // vencimiento.
+  const billingNotice = accountStatus && !accountStatus.blocked ? accountStatus.billing_notice ?? null : null;
+
   const trialBannerDiasRestantes = accountStatus?.trial_active
     ? accountStatus.dias_restantes_trial
     : null;
@@ -2433,7 +2435,34 @@ export default function DashboardLayout({
             </div>
           </header>
 
-          {showTrialBanner ? (
+          {/* Aviso de cobro en todas las páginas: durante la gracia (rojo) o
+              antes del próximo cobro (discreto). Reemplaza al de prueba. */}
+          {billingNotice ? (
+            <div
+              className={clsx(
+                "flex flex-wrap items-center justify-center gap-2 px-4 text-center text-sm font-medium sm:gap-3",
+                billingNotice.type === "grace" ? "py-2.5 text-white" : "border-b py-1.5"
+              )}
+              style={
+                billingNotice.type === "grace"
+                  ? { background: TRIAL_URGENT_BG }
+                  : { borderColor: "var(--border-color)", color: textMuted }
+              }
+              role="status"
+            >
+              <span>{billingNotice.message}</span>
+              {isOwnerOrAdmin && billingNotice.type === "grace" && !isBillingPage ? (
+                <Link
+                  href={`/dashboard/${slug}/billing#billing-flow-action`}
+                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-xl bg-white/20 px-3 text-xs font-semibold text-white transition hover:bg-white/30"
+                >
+                  {billingNotice.button_label}
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
+
+          {showTrialBanner && billingNotice?.type !== "grace" ? (
             <div
               className={clsx(
                 "flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-center text-sm font-medium text-white sm:gap-3",
@@ -2473,7 +2502,9 @@ export default function DashboardLayout({
                             ? ` hace ${blockedDiasVencido} día${blockedDiasVencido === 1 ? "" : "s"}`
                             : ""
                         } y todavía no tienes un método de pago activo. Inscribe una tarjeta para recuperar el acceso completo al panel.`
-                      : "Tu suscripción no tiene un cobro válido. Inscribe una tarjeta para recuperar el acceso completo al panel."}
+                      : accountStatus?.payment_failed
+                      ? "No pudimos cobrar tu plan y se cumplieron los 3 días de plazo. Paga o cambia tu tarjeta para recuperar el acceso completo al panel."
+                      : "Tu plan venció y no tiene un cobro activo. Paga o inscribe una tarjeta para recuperar el acceso completo al panel."}
                   </p>
                   {accountStatus?.blocked_reason !== "paused" ? (
                     <Link
@@ -2481,7 +2512,7 @@ export default function DashboardLayout({
                       className="mt-5 inline-flex h-11 items-center justify-center rounded-2xl px-5 text-sm font-semibold text-white"
                       style={{ background: "linear-gradient(135deg, rgb(37,99,235), rgb(14,165,233))" }}
                     >
-                      Ir a Suscripción
+                      Pagar o inscribir tarjeta
                     </Link>
                   ) : null}
                 </div>
